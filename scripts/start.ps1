@@ -392,17 +392,35 @@ try {
             clientInfo = @{ name = 'mcp-connectivity-check'; version = '1.0' }
         }
     } | ConvertTo-Json -Depth 5 -Compress
+    $probeProxies = @($null)
+    if (-not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) { $probeProxies += $env:HTTPS_PROXY }
+    try {
+        $c7892 = New-Object System.Net.Sockets.TcpClient
+        $ar7892 = $c7892.BeginConnect('127.0.0.1', 7892, $null, $null)
+        if ($ar7892.AsyncWaitHandle.WaitOne(150)) { $c7892.EndConnect($ar7892); if ($probeProxies -notcontains 'http://127.0.0.1:7892') { $probeProxies += 'http://127.0.0.1:7892' } }
+        $c7892.Close()
+    } catch { }
     $timer.Restart()
     $httpsReady = $false
-    while ($timer.Elapsed.TotalSeconds -lt 30) {
+    while ($timer.Elapsed.TotalSeconds -lt 30 -and -not $httpsReady) {
         if ($gatewayProcess.HasExited -or $tunnelProcess.HasExited) { throw 'A gateway/tunnel process exited during HTTPS verification.' }
-        try {
-            $reply = Invoke-RestMethod -Uri $endpoint -Method Post -ContentType 'application/json' `
-                -Headers @{ Accept = 'application/json, text/event-stream' } -Body $initialize -TimeoutSec 5
-            if ($reply.jsonrpc -eq '2.0' -and $reply.id -eq 1 -and
-                $reply.result.protocolVersion -eq '2025-11-25') { $httpsReady = $true; break }
-        } catch { }
-        Start-Sleep -Milliseconds 250
+        foreach ($px in $probeProxies) {
+            try {
+                $irmParams = @{
+                    Uri         = $endpoint
+                    Method      = 'Post'
+                    ContentType = 'application/json'
+                    Headers     = @{ Accept = 'application/json, text/event-stream' }
+                    Body        = $initialize
+                    TimeoutSec  = 5
+                }
+                if ($null -ne $px) { $irmParams['Proxy'] = $px }
+                $reply = Invoke-RestMethod @irmParams
+                if ($reply.jsonrpc -eq '2.0' -and $reply.id -eq 1 -and
+                    $reply.result.protocolVersion -eq '2025-11-25') { $httpsReady = $true; break }
+            } catch { }
+        }
+        if (-not $httpsReady) { Start-Sleep -Milliseconds 250 }
     }
     if (-not $httpsReady) {
         $tail = Read-TunnelLog

@@ -37,6 +37,30 @@ $key = [IO.File]::ReadAllText($keyFile).TrimEnd([char[]]"`r`n")
 if ($key -cnotmatch '^[A-Za-z0-9_-]{43}$') { throw "$keyFile is invalid" }
 $endpoint = "$origin/mcp/$key"
 
+$script:PublicProxy = $null
+if (-not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) {
+    $script:PublicProxy = $env:HTTPS_PROXY
+} else {
+    try {
+        $c = New-Object System.Net.Sockets.TcpClient
+        $ar = $c.BeginConnect('127.0.0.1', 7892, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(150)) { $c.EndConnect($ar); $script:PublicProxy = 'http://127.0.0.1:7892' }
+        $c.Close()
+    } catch { }
+}
+function Invoke-PublicWeb([hashtable]$Params) {
+    $Params['UseBasicParsing'] = $true
+    try {
+        return (Invoke-WebRequest @Params)
+    } catch {
+        if ($null -eq $_.Exception.Response -and $null -ne $script:PublicProxy -and -not $Params.ContainsKey('Proxy')) {
+            $Params['Proxy'] = $script:PublicProxy
+            return (Invoke-WebRequest @Params)
+        }
+        throw
+    }
+}
+
 function Show([string]$label, [scriptblock]$action) {
     try {
         $value = & $action
@@ -51,10 +75,10 @@ function Show([string]$label, [scriptblock]$action) {
 }
 
 Write-Host "Public origin: $origin" -ForegroundColor Cyan
-Show 'GET /            (expect 404)' { (Invoke-WebRequest -Uri "$origin/" -TimeoutSec 20 -UseBasicParsing).StatusCode }
-Show 'GET /health      (expect 403)' { (Invoke-WebRequest -Uri "$origin/health" -TimeoutSec 20 -UseBasicParsing).StatusCode }
+Show 'GET /            (expect 404)' { (Invoke-PublicWeb @{ Uri = "$origin/"; TimeoutSec = 20 }).StatusCode }
+Show 'GET /health      (expect 403)' { (Invoke-PublicWeb @{ Uri = "$origin/health"; TimeoutSec = 20 }).StatusCode }
 Show 'POST /mcp/wrong  (expect 404)' {
-    (Invoke-WebRequest -Uri "$origin/mcp/wrong-key" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 20 -UseBasicParsing).StatusCode
+    (Invoke-PublicWeb @{ Uri = "$origin/mcp/wrong-key"; Method = 'Post'; ContentType = 'application/json'; Body = '{}'; TimeoutSec = 20 }).StatusCode
 }
 
 $initialize = @{
@@ -66,8 +90,7 @@ $initialize = @{
 } | ConvertTo-Json -Depth 5 -Compress
 
 $initResult = Show 'POST /mcp/<key>  (expect 200)' {
-    $response = Invoke-WebRequest -Uri $endpoint -Method Post -ContentType 'application/json' `
-        -Headers @{ Accept = 'application/json, text/event-stream' } -Body $initialize -TimeoutSec 25 -UseBasicParsing
+    $response = Invoke-PublicWeb @{ Uri = $endpoint; Method = 'Post'; ContentType = 'application/json'; Headers = @{ Accept = 'application/json, text/event-stream' }; Body = $initialize; TimeoutSec = 25 }
     $json = $response.Content | ConvertFrom-Json
     "status $($response.StatusCode); protocol=$($json.result.protocolVersion); instructions=$($json.result.instructions.Length) chars"
 }
@@ -75,8 +98,8 @@ if ($initResult -is [int] -and $initResult -ne 200) { throw 'Public initialize f
 
 $headers = @{ 'MCP-Protocol-Version' = '2025-11-25'; Accept = 'application/json, text/event-stream' }
 $toolsBody = '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-Show 'POST tools/list (expect 200, 8 or 9 tools)' {
-    $response = Invoke-WebRequest -Uri $endpoint -Method Post -ContentType 'application/json' -Headers $headers -Body $toolsBody -TimeoutSec 25 -UseBasicParsing
+Show 'POST tools/list (expect 200, 8-12 tools)' {
+    $response = Invoke-PublicWeb @{ Uri = $endpoint; Method = 'Post'; ContentType = 'application/json'; Headers = $headers; Body = $toolsBody; TimeoutSec = 25 }
     $json = $response.Content | ConvertFrom-Json
     $names = @($json.result.tools | Select-Object -ExpandProperty name)
     "status $($response.StatusCode); count=$($names.Count); tools=$($names -join ',')"
@@ -85,7 +108,7 @@ Show 'POST tools/list (expect 200, 8 or 9 tools)' {
 if ($FullSmoke) {
     Show 'POST workspace_snapshot (read-only)' {
         $body = '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_snapshot","arguments":{"depth":1,"max_entries":20}}}'
-        $response = Invoke-WebRequest -Uri $endpoint -Method Post -ContentType 'application/json' -Headers $headers -Body $body -TimeoutSec 30 -UseBasicParsing
+        $response = Invoke-PublicWeb @{ Uri = $endpoint; Method = 'Post'; ContentType = 'application/json'; Headers = $headers; Body = $body; TimeoutSec = 30 }
         $json = $response.Content | ConvertFrom-Json
         $text = ($json.result.content | ForEach-Object { $_.text }) -join "`n"
         "status $($response.StatusCode); isError=$($json.result.isError); bytes=$([Text.Encoding]::UTF8.GetByteCount($text)); hasTree=$($text.Contains('[WORKSPACE TREE]'))"
