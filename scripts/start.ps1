@@ -20,7 +20,11 @@ param(
     # the gateway then runs in safe mode with 8 tools and rejects shell_exec.
     [switch]$EnableShellExec,
     # Opt into delegation task bus tools (get_pending_task, report_task_done).
-    [switch]$EnableDelegate
+    [switch]$EnableDelegate,
+    # Optional Cloudflare Named Tunnel overrides (otherwise auto-detected from .runtime\tunnel.token + public-hostname.txt).
+    [string]$PublicHostname,
+    [string]$TunnelTokenFile,
+    [switch]$QuickTunnel
 )
 
 Set-StrictMode -Version Latest
@@ -49,6 +53,19 @@ $gatewayProcess = $null
 $tunnelProcess = $null
 $cleanupNeeded = $false
 $state = [ordered]@{ Gateway = $null; Tunnel = $null }
+
+function Update-ToolEnvironment {
+    foreach ($name in 'CARGO_HOME', 'RUSTUP_HOME') {
+        $value = [Environment]::GetEnvironmentVariable($name, 'User')
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
+    }
+    $paths = @([Environment]::GetEnvironmentVariable('Path', 'Machine'),
+               [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path)
+    $env:Path = ((($paths -join ';') -split ';') | Where-Object { $_ } |
+        ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';'
+}
 
 function Save-ProcessState {
     param(
@@ -158,6 +175,31 @@ try {
         throw "Missing allowlist.toml in repository root: $repoAllowlist"
     }
 
+    Update-ToolEnvironment
+    $namedOrigin = $null
+    $named = $false
+    if (-not $QuickTunnel -and $Tunnel -ne 'ngrok') {
+        $explicitNamed = (-not [string]::IsNullOrWhiteSpace($PublicHostname)) -or (-not [string]::IsNullOrWhiteSpace($TunnelTokenFile))
+        $effTokenFile = if (-not [string]::IsNullOrWhiteSpace($TunnelTokenFile)) { $TunnelTokenFile } else { Join-Path $runtimeDir 'tunnel.token' }
+        $hostnameFile = Join-Path $runtimeDir 'public-hostname.txt'
+        if (Test-Path -LiteralPath $effTokenFile -PathType Leaf) {
+            $effHost = $PublicHostname
+            if ([string]::IsNullOrWhiteSpace($effHost) -and (Test-Path -LiteralPath $hostnameFile -PathType Leaf)) {
+                $effHost = [IO.File]::ReadAllText($hostnameFile).Trim()
+                if ([string]::IsNullOrWhiteSpace($effHost)) { throw 'Named Tunnel hostname file is empty.' }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($effHost)) {
+                if ($effHost.Trim() -notmatch '\A(?:https://)?(?<host>(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/?\z') {
+                    throw 'PublicHostname must be an HTTPS DNS hostname without a path, credentials, query or fragment.'
+                }
+                $namedOrigin = 'https://' + $Matches['host'].ToLowerInvariant()
+                $TunnelTokenFile = (Resolve-Path -LiteralPath $effTokenFile).ProviderPath
+                $named = $true
+            }
+        }
+        if ($explicitNamed -and -not $named) { throw 'Named Tunnel requires both a public hostname and a token file.' }
+    }
+
     if ([string]::IsNullOrWhiteSpace($NgrokDomain) -and (Test-Path -LiteralPath $ngrokDomainFile -PathType Leaf)) {
         $savedDomain = ([IO.File]::ReadAllText($ngrokDomainFile)).Trim()
         if (-not [string]::IsNullOrWhiteSpace($savedDomain)) {
@@ -169,7 +211,8 @@ try {
     $ngrokExe = Find-TunnelBinary 'ngrok'
     $cloudflaredExe = Find-TunnelBinary 'cloudflared'
     if ($resolvedTunnel -eq 'auto') {
-        if ($null -ne $ngrokExe) { $resolvedTunnel = 'ngrok' }
+        if ($named -and $null -ne $cloudflaredExe) { $resolvedTunnel = 'cloudflared' }
+        elseif ($null -ne $ngrokExe) { $resolvedTunnel = 'ngrok' }
         elseif ($null -ne $cloudflaredExe) { $resolvedTunnel = 'cloudflared' }
         else {
             throw ("Neither ngrok nor cloudflared was found in PATH or $repoRoot.`n" +
@@ -191,7 +234,7 @@ try {
                 "On Windows, install it with: winget install Cloudflare.cloudflared`n" +
                 "Or place cloudflared.exe in the GemLatch root folder and retry.")
         }
-        if ((Test-Path "$env:USERPROFILE\.cloudflared\config.yml") -or (Test-Path "$env:USERPROFILE\.cloudflared\config.yaml")) {
+        if (-not $named -and ((Test-Path "$env:USERPROFILE\.cloudflared\config.yml") -or (Test-Path "$env:USERPROFILE\.cloudflared\config.yaml"))) {
             throw 'Quick Tunnel conflicts with a user .cloudflared/config.yml or config.yaml. Do not delete it; use a Named Tunnel or move it explicitly.'
         }
     }
@@ -232,6 +275,7 @@ try {
     if ($RotateKey) { $arguments += '--rotate-key' }
 
     # Both programs log to stderr. Keep stdout separate because Start-Process cannot merge them.
+    $env:TUNNEL_TOKEN = $null
     $gatewayProcess = Start-Process -FilePath $gatewayExe -ArgumentList $arguments -WorkingDirectory $repoRoot `
         -WindowStyle Hidden -RedirectStandardError $gatewayLog `
         -RedirectStandardOutput (Join-Path $runtimeDir 'gateway.stdout.log') -PassThru
@@ -243,8 +287,8 @@ try {
         if ($gatewayProcess.HasExited) { throw "Gateway exited early. See $gatewayLog" }
         try {
             $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 1 -Proxy $null
-            # Accept either mode, but require tools and shell_exec to agree.
-            $expectedTools = 8 + $(if ([bool]$health.shell_exec) { 1 } else { 0 }) + $(if ([bool]$health.delegate) { 2 } else { 0 }); if ($health.status -eq 'ok' -and $health.tools -eq $expectedTools) { $ready = $true; break }
+            $expectedTools = 8 + $(if ([bool]$health.shell_exec) { 1 } else { 0 }) + $(if ([bool]$health.delegate) { 2 } else { 0 }) + $(if ($health.PSObject.Properties['read_image'] -and [bool]$health.read_image) { 1 } else { 0 })
+            if ($health.status -eq 'ok' -and $health.tools -eq $expectedTools) { $ready = $true; break }
         } catch { }
         Start-Sleep -Milliseconds 100
     }
@@ -295,16 +339,27 @@ try {
         if ($gatewayProcess.HasExited -or $tunnelProcess.HasExited) { throw 'A gateway/tunnel process exited before startup completed.' }
         Write-Host "ngrok tunnel ready ($origin)." -ForegroundColor Green
     } else {
-        $tunnelProcess = Start-Process -FilePath $cloudflaredExe -ArgumentList @('tunnel', '--url', "http://127.0.0.1:$Port", '--no-autoupdate', '--protocol', $TunnelProtocol) -WorkingDirectory $repoRoot -WindowStyle Hidden -RedirectStandardError $tunnelLog -RedirectStandardOutput (Join-Path $runtimeDir 'tunnel.stdout.log') -PassThru
-        Save-ProcessState 'Tunnel' $tunnelProcess 'cloudflared'
+        $cfArgs = @('tunnel', '--url', "http://127.0.0.1:$Port", '--no-autoupdate', '--protocol', $TunnelProtocol)
+        try {
+            if ($named) {
+                $origin = $namedOrigin
+                $cfArgs = @('tunnel', '--no-autoupdate', '--protocol', $TunnelProtocol, 'run')
+                $env:TUNNEL_TOKEN = [IO.File]::ReadAllText($TunnelTokenFile).Trim()
+                if ([string]::IsNullOrWhiteSpace($env:TUNNEL_TOKEN)) { throw 'Named Tunnel token file is empty.' }
+            }
+            $tunnelProcess = Start-Process -FilePath $cloudflaredExe -ArgumentList $cfArgs -WorkingDirectory $repoRoot -WindowStyle Hidden -RedirectStandardError $tunnelLog -RedirectStandardOutput (Join-Path $runtimeDir 'tunnel.stdout.log') -PassThru
+        } finally {
+            $env:TUNNEL_TOKEN = $null
+        }
+        Save-ProcessState 'Tunnel' $tunnelProcess 'cloudflared' $(if ($named) { $origin } else { '' })
         $timer.Restart()
-        while ($timer.Elapsed.TotalSeconds -lt 15) {
+        while (-not $named -and $timer.Elapsed.TotalSeconds -lt 15) {
             if ($gatewayProcess.HasExited) { throw "Gateway stopped while starting the tunnel. See $gatewayLog" }
             if ($tunnelProcess.HasExited) { throw "cloudflared exited early. See $tunnelLog" }
             if (Test-Path -LiteralPath $tunnelLog) {
                 $text = Read-TunnelLog
                 if ($text -match 'status 429') { throw 'Cloudflare refused to provision a Quick Tunnel (HTTP 429 rate limit). Wait before retrying; repeated restarts consume the quota. No usable URL was saved.' }
-                $match = [regex]::Match($text, 'https://[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com\b')
+                $match = [regex]::Match($text, 'https://(?!api\.)[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com\b')
                 if ($match.Success) { $origin = $match.Value; break }
             }
             Start-Sleep -Milliseconds 150
@@ -363,17 +418,22 @@ try {
     Move-Item -LiteralPath $temporary -Destination $urlFile -Force
     Write-Host ''
     Write-Host '=== Private MCP endpoint (treat the complete URL as a password) ===' -ForegroundColor Cyan
-    if ($RedactUrl) { Write-Host "$origin/mcp/<redacted>" -ForegroundColor Yellow }
-    else { Write-Host $endpoint -ForegroundColor Yellow }
-    Write-Host "Saved locally: $urlFile"
-    try {
-        Set-Clipboard -Value $endpoint -ErrorAction Stop
-        Write-Host 'Copied to the Windows clipboard.' -ForegroundColor Green
-    } catch {
-        Write-Warning "Clipboard unavailable. The complete endpoint is saved in $urlFile."
+    if ($RedactUrl) {
+        Write-Host "$origin/mcp/<redacted>" -ForegroundColor Yellow
+    } else {
+        Write-Host $endpoint -ForegroundColor Yellow
+        try {
+            Set-Clipboard -Value $endpoint -ErrorAction Stop
+            Write-Host 'Copied to the Windows clipboard.' -ForegroundColor Green
+        } catch {
+            Write-Warning "Clipboard unavailable. The complete endpoint is saved in $urlFile."
+        }
     }
+    Write-Host "Saved locally: $urlFile"
     Write-Host "$resolvedTunnel PID: $($tunnelProcess.Id). Public HTTPS MCP handshake verified."
-    if ($resolvedTunnel -eq 'cloudflared') { Write-Host 'Quick Tunnel URLs change after restart; use -Tunnel ngrok or a Cloudflare Named Tunnel for a fixed URL.' } elseif ($null -eq $ngrokSpec) { Write-Host 'Tip: free ngrok accounts include 1 permanent static domain. Pass -NgrokDomain <your-domain> once to save it to .runtime\ngrok-domain.txt so restarts reuse the same URL without updating Gemini Web.' }
+    if ($named) { Write-Host 'Named Tunnel URL is fixed across workspace changes while the hostname and key are retained.' }
+    elseif ($resolvedTunnel -eq 'cloudflared') { Write-Host 'Quick Tunnel URLs change after restart; use -Tunnel ngrok or a Cloudflare Named Tunnel for a fixed URL.' }
+    elseif ($null -eq $ngrokSpec) { Write-Host 'Tip: free ngrok accounts include 1 permanent static domain. Pass -NgrokDomain <your-domain> once to save it to .runtime\ngrok-domain.txt so restarts reuse the same URL without updating Gemini Web.' }
 } catch {
     if ($cleanupNeeded) {
         foreach ($child in @($tunnelProcess, $gatewayProcess)) {

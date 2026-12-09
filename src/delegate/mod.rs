@@ -4,6 +4,8 @@ mod batch;
 mod doctor;
 mod monitor;
 mod report;
+mod remote_attach;
+pub use remote_attach::RemoteAttachOptions;
 mod review;
 mod session;
 mod watchdog;
@@ -154,6 +156,7 @@ pub struct DelegateOptions {
     pub context_files: Vec<String>,
     pub attachments: Vec<String>,
     pub attach_any: bool,
+    pub remote_attach: RemoteAttachOptions,
     pub review_feedback: Option<String>,
     pub port: u16,
     pub cdp_port: u16,

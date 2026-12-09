@@ -1,6 +1,7 @@
 pub mod cdp;
 pub mod delegate;
 pub mod exec;
+mod outline;
 pub mod gemini_dom;
 pub mod git_diff;
 pub mod guard;

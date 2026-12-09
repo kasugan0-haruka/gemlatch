@@ -8,6 +8,12 @@
 
 让 Claude Code、Cursor 或 Antigravity（反重力）把重活派给 Gemini 网页端，自己等待期 `0` Token 等结果——或通过官方 MCP Developer Mode 直接把 Gemini 网页端变成你的本地 Coding Agent。
 
+> **上游溯源与定制增强说明**：本仓库基于原项目 [**DicSeek/gemlatch**](https://github.com/DicSeek/gemlatch)（`v0.5.2`）Fork 改造而来，遵循 [`GPL-3.0-only`](LICENSE) 开源协议（完整保留原版权与 [`NOTICE`](NOTICE) 声明）。在保持上游 `v0.5.2` 全部核心能力与安全边界的基础上，新增以下定制增强：
+> - **9 语言 `code_outline` 符号大纲**：在上游 Rust（`syn`）与 TypeScript/TSX 之外，扩展支持 Python、JavaScript/JSX、Go、C/C++、C#、Java 与 Kotlin 源码大纲提取。
+> - **Cloudflare Named Tunnel 固定隧道与运维控制**：`scripts/start.ps1` 与 `scripts/gemlatch-ctl.ps1` 原生支持读取 `.runtime/tunnel.token`（仅通过子进程环境变量 `TUNNEL_TOKEN` 注入）绑定固定域名，以及网关在线零重启热切工作区。
+> - **Windows 多语言检查器开箱适配**：`allowlist.toml` 集成 `cargo`、`git`、`ruff`、`pytest`、`node`、`tsc`、`go` 共 10 项预设，支持 Windows 下免 `cmd.exe` 直调 `node` + `tsc` CLI。
+> - **跨机 SSH Remote-CDP 附件暂存**：新增 `--remote-attach-ssh`（`GEMLATCH_REMOTE_ATTACH_*`）与 `.runtime/remote-cdp.json` 隧道自愈，当调试版 Chrome 运行在远端 Linux 主机时，本地沙箱校验通过后自动经 SSH 暂存 `--attach` 图片/文档并在上传就绪后即刻销毁。
+
 <p align="center">
   <img src="docs/images/demo-2-subagent-split.gif" alt="GemLatch 子代理闭环委派演示" width="820">
 </p>

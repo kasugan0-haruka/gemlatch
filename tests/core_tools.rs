@@ -1267,3 +1267,98 @@ async fn failed_ledger_commit_compensates_created_and_modified_files() {
         "a-old\n"
     );
 }
+
+#[test]
+fn multilingual_outline_reports_declarations_lines_and_filters_files() {
+    let (temp, tools) = workspace();
+    let cases: &[(&[&str], &str, &[&str])] = &[
+        (
+            &["py", "pyi"],
+            concat!(
+                "\"\"\"\ndef HIDDEN(): pass\n\"\"\"\n# def HIDDEN():\n",
+                "class Service:\n    async def call(\n        self, data: dict[str, int]\n",
+                "    ) -> int:\n        def HIDDEN(): pass\n        return HIDDEN()\n",
+                "def run(): return HIDDEN()\n"
+            ),
+            &[
+                "L5 class Service:",
+                "L6 async def call(",
+                ") -> int:",
+                "L11 def run():",
+            ],
+        ),
+        (
+            &["js", "jsx", "mjs", "cjs"],
+            concat!(
+                "/* function HIDDEN() { */\nexport default class Service {\n",
+                "  async run(\n    value\n  ) { function HIDDEN() {} }\n}\n",
+                "export const twice = (x) => HIDDEN(x);\n",
+                "const text = `first\nclass HIDDEN {} ${`nested`}`;\n",
+                "export async function work() { const HIDDEN = 4; }\n"
+            ),
+            &[
+                "L2 export default class Service",
+                "L3 async run(",
+                "L7 export const twice = (x) =>",
+                "L10 export async function work()",
+            ],
+        ),
+        (
+            &["go"],
+            concat!(
+                "package app\nvar data = `type HIDDEN struct {\n}`\n",
+                "type Service struct { HIDDEN int }\nfunc (s Service) Run(\n  x int,\n) int { return HIDDEN }\n",
+                "type (\n    ID int\n    Options struct { HIDDEN int }\n)\n"
+            ),
+            &[
+                "L1 package app",
+                "L4 type Service struct",
+                "L5 func (s Service) Run(",
+                "L9 type ID int",
+                "L10 type Options struct",
+            ],
+        ),
+        (
+            &["c", "h", "cc", "cpp", "cxx", "hpp", "hh"],
+            concat!(
+                "/* void HIDDEN(); */\nstruct Point { int x; };\n",
+                "int measure(\n    int x)\n{\n    if (x) { return HIDDEN(); }\n    return 0;\n}\n"
+            ),
+            &["L2 struct Point", "L3 int measure("],
+        ),
+        (
+            &["cs", "java"],
+            concat!(
+                "/* class HIDDEN {} */\npublic class Service {\n",
+                "  public int run(int x) { if (x > 0) { return HIDDEN(); } return 0; }\n}\n"
+            ),
+            &["L2 public class Service", "L3 public int run(int x)"],
+        ),
+        (
+            &["kt", "kts"],
+            concat!(
+                "package app\n/* object HIDDEN */\nobject Service {\n",
+                "  fun run(x: Int): Int = HIDDEN(x)\n}\n"
+            ),
+            &[
+                "L1 package app",
+                "L3 object Service",
+                "L4 fun run(x: Int): Int",
+            ],
+        ),
+    ];
+    for &(extensions, source, expected) in cases {
+        for extension in extensions {
+            let path = format!("sample.{extension}");
+            fs::write(temp.join(&path), source).unwrap();
+            let text = tools.code_outline(CodeOutlineArgs {
+                subpath: Some(path),
+                ..Default::default()
+            });
+            for signature in expected {
+                assert!(text.contains(signature), "{signature}: {text}");
+            }
+            assert!(!text.contains("HIDDEN"), "{text}");
+        }
+    }
+}

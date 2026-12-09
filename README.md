@@ -8,6 +8,12 @@
 
 Let Claude Code, Cursor, or Antigravity delegate heavy repo work to Gemini Web while spending `0` host tokens waiting — or use Gemini Web directly as your local Coding Agent via official MCP Developer Mode.
 
+> **Upstream Attribution & Fork Enhancements**: This repository is a customized fork derived from [**DicSeek/gemlatch**](https://github.com/DicSeek/gemlatch) (`v0.5.2`), distributed under [`GPL-3.0-only`](LICENSE) (preserving original copyright notices in [`NOTICE`](NOTICE)). Enhancements on top of upstream `v0.5.2`:
+> - **9-Language `code_outline`**: Extends Rust (`syn`) and TypeScript/TSX outlines with Python, JavaScript/JSX, Go, C/C++, C#, Java, and Kotlin symbol extraction.
+> - **Cloudflare Named Tunnel Integration**: `scripts/start.ps1` and `scripts/gemlatch-ctl.ps1` natively support fixed-hostname Named Tunnels via `.runtime/tunnel.token` (environment-injected `TUNNEL_TOKEN`, never leaked on CLI) alongside zero-restart workspace hot-switching.
+> - **Polyglot Windows Checker Presets**: Built-in `allowlist.toml` presets and direct `node` + `tsc` resolution without `cmd.exe` wrapping (`cargo`, `git`, `ruff`, `pytest`, `node`, `tsc`, `go`).
+> - **SSH Remote-CDP Attachment Staging**: Optional `--remote-attach-ssh` (`GEMLATCH_REMOTE_ATTACH_*`) and `.runtime/remote-cdp.json` auto-tunneling to stage sandbox-validated `--attach` files over SSH when Chrome CDP runs on a remote Linux host.
+
 <p align="center">
   <img src="docs/images/demo-2-subagent-split.gif" alt="GemLatch subagent delegation demo" width="820">
 </p>

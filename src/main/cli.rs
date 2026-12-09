@@ -184,6 +184,8 @@ pub(super) enum CliFormat {
 
 #[derive(Args)]
 pub(super) struct DelegateArgs {
+    #[command(flatten)]
+    pub(super) remote_attach: gemlatch::delegate::RemoteAttachOptions,
     /// Path to a markdown/text task specification file.
     #[arg(long, conflicts_with = "prompt")]
     pub(super) task_file: Option<PathBuf>,
@@ -290,6 +292,8 @@ pub(super) struct DelegateArgs {
 
 #[derive(Args)]
 pub(super) struct DelegateBatchArgs {
+    #[command(flatten)]
+    pub(super) remote_attach: gemlatch::delegate::RemoteAttachOptions,
     /// Path to JSON batch manifest file.
     #[arg(long)]
     pub(super) batch_file: PathBuf,

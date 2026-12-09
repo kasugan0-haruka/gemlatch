@@ -678,9 +678,17 @@ impl DelegatePage<'_> {
         }
 
         if !validated_attachments.is_empty() {
-            attach_files(cdp, selectors, validated_attachments)
-                .await
-                .map_err(StartError::from_dom)?;
+            if let Some(host) = &opts.remote_attach.ssh {
+                let stage = opts.remote_attach.open(host).await.map_err(StartError::Delegate)?;
+                let upload = async {
+                    let files = stage.copy_files(validated_attachments).await.map_err(StartError::Delegate)?;
+                    attach_files(cdp, selectors, &files).await.map_err(StartError::from_dom)
+                }.await;
+                stage.clean().await.map_err(StartError::Delegate)?;
+                upload?;
+            } else {
+                attach_files(cdp, selectors, validated_attachments).await.map_err(StartError::from_dom)?;
+            }
         }
 
         let mention_to_use = if skip_mention {

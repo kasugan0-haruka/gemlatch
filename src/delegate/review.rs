@@ -230,6 +230,7 @@ pub(super) async fn run_cross_review(
         context_files: primary_report.changed_files.clone(),
         attachments: Vec::new(),
         attach_any: false,
+        remote_attach: primary_opts.remote_attach.clone(),
         review_feedback: None,
         port: primary_opts.port,
         cdp_port: primary_opts.cdp_port,

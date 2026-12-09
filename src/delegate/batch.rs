@@ -96,6 +96,7 @@ pub struct BatchManifest {
 
 #[derive(Clone, Debug)]
 pub struct BatchCliOptions {
+    pub remote_attach: super::RemoteAttachOptions,
     pub batch_file: PathBuf,
     pub port: u16,
     pub cdp_port: u16,
@@ -487,6 +488,7 @@ pub async fn run_delegate_batch(cli: BatchCliOptions) -> i32 {
             context_files: vec![],
             attachments,
             attach_any,
+            remote_attach: cli.remote_attach.clone(),
             review_feedback: None,
             port: cli.port,
             cdp_port: cli.cdp_port,

@@ -193,6 +193,7 @@ async fn main() {
             };
             let review_model_candidates = parse_web_model_candidates(&args.review_models);
             let code = run_delegate(DelegateOptions {
+                remote_attach: args.remote_attach,
                 prompt,
                 constraints: args.constraints,
                 acceptance_criteria: args.acceptance_criteria,
@@ -253,6 +254,7 @@ async fn main() {
                 Vec::new()
             };
             let code = run_delegate_batch(BatchCliOptions {
+                remote_attach: args.remote_attach,
                 batch_file: args.batch_file,
                 port: args.port,
                 cdp_port: args.cdp_port,

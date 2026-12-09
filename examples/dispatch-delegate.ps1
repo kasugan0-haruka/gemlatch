@@ -68,6 +68,8 @@ param(
 
     [switch]$AutoSwitchWorkspace,
 
+    [switch]$AutoStartGateway,
+
     [switch]$CheckOnly
 )
 
@@ -119,6 +121,24 @@ if (-not $binPath) {
     Write-ErrorJson 'gemlatch_not_found' 'Cannot locate gemlatch binary via -GemlatchBin, $env:GEMLATCH_BIN, PATH, ..\gemlatch.exe, or ..\target\release\gemlatch.exe.'
     exit 1
 }
+$repoRootDir = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$remoteCdpCfgPath = Join-Path $repoRootDir '.runtime\remote-cdp.json'
+$remoteCdpCfg = $null
+if (Test-Path -LiteralPath $remoteCdpCfgPath -PathType Leaf) {
+    try { $remoteCdpCfg = [IO.File]::ReadAllText($remoteCdpCfgPath, $utf8NoBom) | ConvertFrom-Json } catch { $remoteCdpCfg = $null }
+}
+
+function Test-LocalTcpPort([int]$TargetPort, [int]$TimeoutMs = 300) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect('127.0.0.1', $TargetPort, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne($TimeoutMs)) {
+            $client.EndConnect($ar)
+            return $true
+        }
+        return $false
+    } catch { return $false } finally { $client.Close() }
+}
 
 $isBatch = -not [string]::IsNullOrWhiteSpace($BatchFile)
 $resolvedBatchFile = ''
@@ -169,6 +189,22 @@ try {
     }
 } catch {
     $healthRaw = $null
+}
+
+if ([string]::IsNullOrWhiteSpace($healthRaw) -and $AutoStartGateway) {
+    $startScript = Join-Path $repoRootDir 'scripts\start.ps1'
+    if (Test-Path -LiteralPath $startScript -PathType Leaf) {
+        try {
+            & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                $healthRaw = & curl.exe --noproxy '*' -fsS --max-time 3 $healthUrl 2>$null
+            } else {
+                $healthRaw = (Invoke-WebRequest -UseBasicParsing -Proxy $null -Uri $healthUrl -TimeoutSec 3).Content
+            }
+        } catch {
+            $healthRaw = $null
+        }
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($healthRaw)) {
@@ -396,6 +432,17 @@ function Invoke-DelegateOnce([string[]]$CmdArgs) {
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = $utf8NoBom
     $psi.StandardErrorEncoding = $utf8NoBom
+    if ($null -ne $remoteCdpCfg -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshHost)) {
+        if ([string]::IsNullOrWhiteSpace($env:GEMLATCH_REMOTE_ATTACH_SSH)) {
+            $psi.EnvironmentVariables['GEMLATCH_REMOTE_ATTACH_SSH'] = [string]$remoteCdpCfg.sshHost
+        }
+        if ([string]::IsNullOrWhiteSpace($env:GEMLATCH_REMOTE_ATTACH_SSH_CONFIG) -and $remoteCdpCfg.PSObject.Properties['sshConfig'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshConfig)) {
+            $psi.EnvironmentVariables['GEMLATCH_REMOTE_ATTACH_SSH_CONFIG'] = [string]$remoteCdpCfg.sshConfig
+        }
+        if ([string]::IsNullOrWhiteSpace($env:GEMLATCH_REMOTE_ATTACH_DIR) -and $remoteCdpCfg.PSObject.Properties['remoteAttachDir'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.remoteAttachDir)) {
+            $psi.EnvironmentVariables['GEMLATCH_REMOTE_ATTACH_DIR'] = [string]$remoteCdpCfg.remoteAttachDir
+        }
+    }
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
@@ -426,11 +473,43 @@ if ($isBatch -and $needsWorkspaceSwitch) {
     }
 }
 
+if (-not (Test-LocalTcpPort $CdpPort 300) -and $null -ne $remoteCdpCfg -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshHost)) {
+    $remotePort = if ($remoteCdpCfg.PSObject.Properties['remoteCdpPort'] -and $remoteCdpCfg.remoteCdpPort) { [int]$remoteCdpCfg.remoteCdpPort } else { 9222 }
+    $sshArgs = @()
+    if ($remoteCdpCfg.PSObject.Properties['sshConfig'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshConfig)) {
+        $sshArgs += @('-F', ('"{0}"' -f [string]$remoteCdpCfg.sshConfig))
+    }
+    $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
+    try {
+        Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        for ($i = 0; $i -lt 25; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-LocalTcpPort $CdpPort 250) { break }
+        }
+    } catch { }
+}
+
 $res = Invoke-DelegateOnce $baseArgs
 # Retry once on new-chat cold-start input box timeout.
 if (-not $isBatch -and ($res.Code -eq 1 -or $res.Code -eq 12) -and $Mode -eq 'new' -and $res.Stderr -match 'input box did not become ready within \d+s') {
     Start-Sleep -Seconds 2
-    $res = Invoke-DelegateOnce $baseArgs
+    if (-not (Test-LocalTcpPort $CdpPort 300) -and $null -ne $remoteCdpCfg -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshHost)) {
+    $remotePort = if ($remoteCdpCfg.PSObject.Properties['remoteCdpPort'] -and $remoteCdpCfg.remoteCdpPort) { [int]$remoteCdpCfg.remoteCdpPort } else { 9222 }
+    $sshArgs = @()
+    if ($remoteCdpCfg.PSObject.Properties['sshConfig'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshConfig)) {
+        $sshArgs += @('-F', ('"{0}"' -f [string]$remoteCdpCfg.sshConfig))
+    }
+    $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
+    try {
+        Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        for ($i = 0; $i -lt 25; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-LocalTcpPort $CdpPort 250) { break }
+        }
+    } catch { }
+}
+
+$res = Invoke-DelegateOnce $baseArgs
 }
 
 if (-not [string]::IsNullOrWhiteSpace($res.Stderr)) {

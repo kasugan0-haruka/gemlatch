@@ -337,3 +337,21 @@ async fn workspace_hot_switch_preserves_cli_read_roots_and_read_image_flags() {
     assert!(switched.allow_read_image());
     assert_eq!(switched.read_root_aliases(), vec!["@shots"]);
 }
+
+#[test]
+fn remote_attachment_options_parse_for_both_commands() {
+    for command in ["delegate", "delegate-batch"] {
+        let mut args = vec!["gemlatch", command];
+        if command == "delegate-batch" { args.extend(["--batch-file", "tasks.json"]); }
+        args.extend(["--remote-attach-ssh", "browser", "--remote-attach-ssh-config", "ssh config", "--remote-attach-dir", "/srv/shared"]);
+        let cli = Cli::try_parse_from(args).unwrap();
+        let options = match cli.command.unwrap() {
+            Commands::Delegate(args) => args.remote_attach,
+            Commands::DelegateBatch(args) => args.remote_attach,
+            _ => unreachable!(),
+        };
+        assert_eq!(options.ssh.as_deref(), Some("browser"));
+        assert_eq!(options.config.unwrap(), PathBuf::from("ssh config"));
+        assert_eq!(options.dir, "/srv/shared");
+    }
+}

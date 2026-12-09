@@ -123,6 +123,10 @@ struct PresetConfig {
     #[serde(default)]
     allowed_subcommands: Vec<String>,
     allowed_arg_pattern: Option<String>,
+    #[serde(default)]
+    workspace_args: bool,
+    #[serde(default)]
+    require_args: bool,
     /// Operator assertion, not an OS-level sandbox. E.g. cargo check runs build.rs.
     #[serde(default)]
     read_only: bool,
@@ -299,7 +303,7 @@ impl AllowlistExecutor {
     }
 
     pub fn validate(&self, preset: &str, args: &[String]) -> Result<(), ExecError> {
-        self.prepare(preset, args).map(|_| ())
+        self.prepare(preset, args, self.sandbox.root()).map(|_| ())
     }
 
     /// Verify-on-write must be explicitly authorized as read-only, and callable
@@ -364,7 +368,7 @@ impl AllowlistExecutor {
         timeout_ms: u64,
         cancel_token: CancellationToken,
     ) -> Result<ExecResult, ExecError> {
-        let (preset, final_args) = self.prepare(name, args)?;
+        let (preset, final_args) = self.prepare(name, args, workdir)?;
         if timeout_ms == 0 {
             return Err(ExecError::Rejected("timeout_ms must be positive".into()));
         }
@@ -376,6 +380,9 @@ impl AllowlistExecutor {
                 elapsed_ms: 0,
             });
         }
+        #[cfg(windows)]
+        let mut command = windows_command(&preset.program, self.sandbox.root())?;
+        #[cfg(not(windows))]
         let mut command = Command::new(&preset.program);
         command
             .args(&final_args)
@@ -421,6 +428,7 @@ impl AllowlistExecutor {
         &self,
         name: &str,
         args: &[String],
+        workdir: &Path,
     ) -> Result<(&PresetConfig, Vec<String>), ExecError> {
         let preset = self
             .presets
@@ -442,6 +450,13 @@ impl AllowlistExecutor {
             final_args.extend_from_slice(args);
         }
         validate_final_args(preset, &final_args)?;
+        let operands = &mut final_args[preset.config.fixed_args.len()..];
+        if preset.config.require_args && operands.is_empty() {
+            return Err(ExecError::Rejected(format!("preset {name} requires an argument")));
+        }
+        if preset.config.workspace_args {
+            resolve_operands(&self.sandbox, workdir, &preset.config.program, operands)?;
+        }
         // Never invoke git's external diff/text conversion helpers.
         if program_name(&preset.config.program) == "git"
             && matches!(final_args.first().map(String::as_str), Some("diff" | "log"))
@@ -450,6 +465,78 @@ impl AllowlistExecutor {
         }
         Ok((&preset.config, final_args))
     }
+}
+
+fn resolve_operands(sandbox: &SandboxPath, workdir: &Path, program: &str, args: &mut [String]) -> Result<(), ExecError> {
+    let program = program_name(program);
+    let mut filter = false;
+    for arg in args {
+        if program == "pytest" && filter && !arg.starts_with('-') {
+            filter = false;
+            continue;
+        }
+        if program == "pytest" && arg == "-k" && !filter {
+            filter = true;
+            continue;
+        }
+        let path = match program.as_str() {
+            "pytest" => arg.split("::").next().unwrap_or(arg),
+            "go" => arg.strip_suffix("/...").unwrap_or(arg),
+            _ => arg.as_str(),
+        };
+        if path.is_empty() || path.starts_with(['-', '/', '\\']) || path.contains(':')
+            || path.split(['/', '\\']).any(|part| part == "..") {
+            return Err(ExecError::Rejected("expected a workspace-relative operand".into()));
+        }
+        let target = sandbox.resolve_existing(workdir.join(path))?;
+        let relative = target.strip_prefix(workdir)
+            .map_err(|_| ExecError::Rejected("operand outside checker working directory".into()))?;
+        let suffix = &arg[path.len()..];
+        *arg = if relative.as_os_str().is_empty() { format!(".{suffix}") }
+               else { format!("./{}{suffix}", relative.to_string_lossy().replace('\\', "/")) };
+    }
+    if filter { return Err(ExecError::Rejected("pytest -k requires an expression".into())); }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_command(program: &str, root: &Path) -> Result<Command, ExecError> {
+    let name = program.to_ascii_lowercase();
+    if !matches!(name.as_str(), "ruff" | "pytest" | "tsc") {
+        return Ok(Command::new(program));
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<_> = std::env::split_paths(&path).filter(|p| p.is_absolute()).collect();
+    let installed = |p: PathBuf| -> Result<PathBuf, ExecError> {
+        let p = fs::canonicalize(p)?;
+        if p.starts_with(root) {
+            return Err(ExecError::Rejected("install checkers outside the workspace".into()));
+        }
+        Ok(p)
+    };
+    if name == "tsc" {
+        let node = dirs.iter().map(|d| d.join("node.exe")).find(|p| p.is_file());
+        dirs.extend(std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("npm")));
+        dirs.extend(std::env::var_os("NPM_CONFIG_PREFIX").map(PathBuf::from));
+        if let (Some(node), Some(cli)) = (node, dirs.iter().filter(|d| d.is_absolute())
+            .map(|d| d.join("node_modules/typescript/bin/tsc")).find(|p| p.is_file())) {
+            let mut command = Command::new(installed(node)?);
+            command.arg(installed(cli)?);
+            return Ok(command);
+        }
+    } else {
+        for var in ["GEMLATCH_PYTHON_SCRIPTS", "VIRTUAL_ENV", "PYTHONHOME"] {
+            if let Some(dir) = std::env::var_os(var) {
+                let dir = PathBuf::from(dir);
+                dirs.push(if var == "GEMLATCH_PYTHON_SCRIPTS" { dir } else { dir.join("Scripts") });
+            }
+        }
+        // Python installations on PATH may only expose the interpreter directory.
+        dirs.extend(std::env::split_paths(&path).filter(|d| d.is_absolute() && d.join("python.exe").is_file()).map(|d| d.join("Scripts")));
+    }
+    let exe = dirs.iter().filter(|d| d.is_absolute()).map(|d| d.join(format!("{name}.exe")))
+        .find(|p| p.is_file()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("cannot locate {name} installation")))?;
+    Ok(Command::new(installed(exe)?))
 }
 
 fn program_name(program: &str) -> String {
@@ -513,8 +600,11 @@ fn validate_argument(argument: &str) -> Result<(), ExecError> {
 }
 
 fn validate_final_args(preset: &Preset, args: &[String]) -> Result<(), ExecError> {
-    for arg in args {
+    for (i, arg) in args.iter().enumerate() {
         validate_argument(arg)?;
+        if preset.config.workspace_args && i < preset.config.fixed_args.len() {
+            continue;
+        }
         if preset
             .arg_pattern
             .as_ref()
@@ -768,7 +858,7 @@ mod tests {
             ("cargo_any", vec!["check", "--message-format=short"]),
             ("git_any", vec!["status", "--short"]),
         ] {
-            assert_eq!(executor.prepare(name, &[]).unwrap().1, defaults);
+            assert_eq!(executor.prepare(name, &[], executor.sandbox.root()).unwrap().1, defaults);
             assert!(executor.validate_verify(name).is_err());
             assert!(executor.validate_readonly(name, &[]).is_err());
             for bad in [
@@ -862,7 +952,7 @@ mod tests {
         let executor = AllowlistExecutor::load(&root, path).unwrap();
         assert!(executor.validate_verify("git_readonly").is_ok());
         assert_eq!(
-            executor.prepare("git_readonly", &[]).unwrap().1,
+            executor.prepare("git_readonly", &[], executor.sandbox.root()).unwrap().1,
             ["status", "--short"]
         );
         for (args, expected) in [
@@ -878,7 +968,7 @@ mod tests {
             (vec!["branch", "--list"], vec!["branch", "--list"]),
         ] {
             let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
-            assert_eq!(executor.prepare("git_readonly", &args).unwrap().1, expected);
+            assert_eq!(executor.prepare("git_readonly", &args, executor.sandbox.root()).unwrap().1, expected);
         }
         assert!(
             executor
@@ -914,7 +1004,7 @@ mod tests {
         );
         let executor = AllowlistExecutor::load(&root, path).unwrap();
         assert_eq!(
-            executor.prepare("check", &[]).unwrap().1,
+            executor.prepare("check", &[], executor.sandbox.root()).unwrap().1,
             ["check", "--message-format=short"]
         );
         assert!(executor.validate("check", &["--help".into()]).is_err());

@@ -267,10 +267,6 @@ impl AgentTools {
                 }
             };
             if !entry.file_type().is_some_and(|kind| kind.is_file())
-                || entry
-                    .path()
-                    .extension()
-                    .is_none_or(|ext| !matches!(ext.to_str(), Some("rs" | "ts" | "tsx")))
                 || entry.path().to_string_lossy().ends_with(".d.ts")
                 || entry
                     .path()
@@ -285,6 +281,8 @@ impl AgentTools {
             {
                 continue;
             }
+            use crate::outline::Language;
+            let Some(language) = Language::for_path(entry.path()) else { continue };
             if count >= max_files || output.len() >= self.response_bytes {
                 output.push_str("[files folded; narrow subpath or increase max_files]\n");
                 break;
@@ -299,7 +297,7 @@ impl AgentTools {
                 }
             };
             let mut signatures = Vec::new();
-            if safe_path.extension().is_some_and(|ext| ext == "rs") {
+            if language == Language::Rust {
                 match syn::parse_file(&source) {
                     Ok(ast) => outline_items(&ast.items, &mut signatures),
                     Err(error) => {
@@ -310,14 +308,16 @@ impl AgentTools {
                         outline_fallback(&source, &mut signatures);
                     }
                 }
-            } else {
+            } else if language == Language::TypeScript {
                 signatures = crate::typescript::outline(&source);
+            } else {
+                signatures = language.signatures(&source);
             }
             output.push_str(&format!("{relative}: {}\n", signatures.join(" | ")));
             count += 1;
         }
         if count == 0 && output.is_empty() {
-            output.push_str("(no Rust/TypeScript/TSX files)\n");
+            output.push_str("(no supported source files)\n");
         }
         Ok(output)
     }

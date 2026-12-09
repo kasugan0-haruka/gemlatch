@@ -1,6 +1,8 @@
 /target/
 .runtime/
 *.key
+*.token
+/cloudflared.exe
 secret.key
 current-mcp-url.txt
 *.log
