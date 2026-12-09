@@ -195,32 +195,11 @@ if ([string]::IsNullOrWhiteSpace($healthRaw) -and $AutoStartGateway) {
     $startScript = Join-Path $repoRootDir 'scripts\start.ps1'
     if (Test-Path -LiteralPath $startScript -PathType Leaf) {
         try {
-            $psArgs = ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Workspace "{1}" -Port {2} -EnableDelegate -RedactUrl' -f $startScript, $resolvedTargetDir, $Port)
-            $detachedOk = $false
-            try {
-                $shellApp = New-Object -ComObject Shell.Application
-                $shellApp.ShellExecute('powershell.exe', $psArgs, $repoRootDir, 'open', 0)
-                $detachedOk = $true
-            } catch {
-                try {
-                    $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('powershell.exe ' + $psArgs); CurrentDirectory = $repoRootDir } -ErrorAction Stop
-                    if ($wmi.ReturnValue -eq 0) { $detachedOk = $true }
-                } catch { }
-            }
-            if (-not $detachedOk) {
-                & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
+            & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                $healthRaw = & curl.exe --noproxy '*' -fsS --max-time 3 $healthUrl 2>$null
             } else {
-                for ($w = 0; $w -lt 90; $w++) {
-                    Start-Sleep -Milliseconds 500
-                    try {
-                        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-                            $probe = & curl.exe --noproxy '*' -fsS --max-time 2 $healthUrl 2>$null
-                        } else {
-                            $probe = (Invoke-WebRequest -UseBasicParsing -Proxy $null -Uri $healthUrl -TimeoutSec 2).Content
-                        }
-                        if (-not [string]::IsNullOrWhiteSpace($probe)) { $healthRaw = $probe; break }
-                    } catch { }
-                }
+                $healthRaw = (Invoke-WebRequest -UseBasicParsing -Proxy $null -Uri $healthUrl -TimeoutSec 3).Content
             }
         } catch {
             $healthRaw = $null

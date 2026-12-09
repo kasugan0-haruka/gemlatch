@@ -67,6 +67,40 @@ function Update-ToolEnvironment {
         ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';'
 }
 
+function Start-HiddenDetached {
+    param(
+        [string]$FilePath,
+        [string[]]$ArgumentList,
+        [string]$WorkingDirectory,
+        [string]$ExtraEnvPair = ''
+    )
+    $cmdLine = ('"{0}" {1}' -f $FilePath, ($ArgumentList -join ' '))
+    try {
+        $startupClass = [CimClass](Get-CimClass -ClassName Win32_ProcessStartup)
+        $startup = New-CimInstance -CimClass $startupClass -ClientOnly
+        $startup.ShowWindow = [uint16]0
+        if (-not [string]::IsNullOrWhiteSpace($ExtraEnvPair)) {
+            $envList = New-Object System.Collections.Generic.List[string]
+            foreach ($de in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$de.Key)) {
+                    $envList.Add(("{0}={1}" -f $de.Key, $de.Value))
+                }
+            }
+            $envList.Add($ExtraEnvPair)
+            $startup.EnvironmentVariables = [string[]]$envList.ToArray()
+        }
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = $cmdLine
+            CurrentDirectory = $WorkingDirectory
+            ProcessStartupInformation = $startup
+        } -ErrorAction Stop
+        if ($res.ReturnValue -eq 0 -and $res.ProcessId) {
+            return (Get-Process -Id ([int]$res.ProcessId) -ErrorAction Stop)
+        }
+    } catch { }
+    return (Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru)
+}
+
 function Save-ProcessState {
     param(
         [string]$Role,
@@ -274,11 +308,8 @@ try {
     if ($EnableDelegate) { $arguments += '--enable-delegate' }
     if ($RotateKey) { $arguments += '--rotate-key' }
 
-    # Both programs log to stderr. Keep stdout separate because Start-Process cannot merge them.
     $env:TUNNEL_TOKEN = $null
-    $gatewayProcess = Start-Process -FilePath $gatewayExe -ArgumentList $arguments -WorkingDirectory $repoRoot `
-        -WindowStyle Hidden -RedirectStandardError $gatewayLog `
-        -RedirectStandardOutput (Join-Path $runtimeDir 'gateway.stdout.log') -PassThru
+    $gatewayProcess = Start-HiddenDetached -FilePath $gatewayExe -ArgumentList $arguments -WorkingDirectory $repoRoot
     Save-ProcessState 'Gateway' $gatewayProcess
 
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -339,18 +370,17 @@ try {
         if ($gatewayProcess.HasExited -or $tunnelProcess.HasExited) { throw 'A gateway/tunnel process exited before startup completed.' }
         Write-Host "ngrok tunnel ready ($origin)." -ForegroundColor Green
     } else {
-        $cfArgs = @('tunnel', '--url', "http://127.0.0.1:$Port", '--no-autoupdate', '--protocol', $TunnelProtocol)
-        try {
-            if ($named) {
-                $origin = $namedOrigin
-                $cfArgs = @('tunnel', '--no-autoupdate', '--protocol', $TunnelProtocol, 'run')
-                $env:TUNNEL_TOKEN = [IO.File]::ReadAllText($TunnelTokenFile).Trim()
-                if ([string]::IsNullOrWhiteSpace($env:TUNNEL_TOKEN)) { throw 'Named Tunnel token file is empty.' }
-            }
-            $tunnelProcess = Start-Process -FilePath $cloudflaredExe -ArgumentList $cfArgs -WorkingDirectory $repoRoot -WindowStyle Hidden -RedirectStandardError $tunnelLog -RedirectStandardOutput (Join-Path $runtimeDir 'tunnel.stdout.log') -PassThru
-        } finally {
-            $env:TUNNEL_TOKEN = $null
+        if (Test-Path -LiteralPath $tunnelLog -PathType Leaf) { Remove-Item -LiteralPath $tunnelLog -Force -ErrorAction SilentlyContinue }
+        $cfArgs = @('tunnel', '--url', "http://127.0.0.1:$Port", '--no-autoupdate', '--protocol', $TunnelProtocol, '--logfile', ('"{0}"' -f $tunnelLog))
+        $tokenEnvPair = ''
+        if ($named) {
+            $origin = $namedOrigin
+            $cfArgs = @('tunnel', '--no-autoupdate', '--protocol', $TunnelProtocol, '--logfile', ('"{0}"' -f $tunnelLog), 'run')
+            $rawTok = [IO.File]::ReadAllText($TunnelTokenFile).Trim()
+            if ([string]::IsNullOrWhiteSpace($rawTok)) { throw 'Named Tunnel token file is empty.' }
+            $tokenEnvPair = "TUNNEL_TOKEN=$rawTok"
         }
+        $tunnelProcess = Start-HiddenDetached -FilePath $cloudflaredExe -ArgumentList $cfArgs -WorkingDirectory $repoRoot -ExtraEnvPair $tokenEnvPair
         Save-ProcessState 'Tunnel' $tunnelProcess 'cloudflared' $(if ($named) { $origin } else { '' })
         $timer.Restart()
         while (-not $named -and $timer.Elapsed.TotalSeconds -lt 15) {
