@@ -14,7 +14,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "if (-not $ok) { " ^
   "  $sshArgs = @(); " ^
   "  if ($cfg.sshConfig) { $sshArgs += @('-F', [string]$cfg.sshConfig) }; " ^
-  "  $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ('127.0.0.1:{0}:127.0.0.1:{1}' -f $lPort, $rPort), [string]$cfg.sshHost); " ^
+  "  $sshArgs += @('-o', 'ClearAllForwardings=no', '-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ('127.0.0.1:{0}:127.0.0.1:{1}' -f $lPort, $rPort), [string]$cfg.sshHost); " ^
   "  Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs; " ^
   "  for ($i = 0; $i -lt 25; $i++) { Start-Sleep -Milliseconds 200; try { $c = [Net.Sockets.TcpClient]::new(); $ar = $c.BeginConnect('127.0.0.1', $lPort, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(200)) { $c.EndConnect($ar); $c.Close(); $ok = $true; break }; $c.Close() } catch {} } " ^
   "}; " ^

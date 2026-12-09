@@ -195,13 +195,19 @@ if ([string]::IsNullOrWhiteSpace($healthRaw) -and $AutoStartGateway) {
     $startScript = Join-Path $repoRootDir 'scripts\start.ps1'
     if (Test-Path -LiteralPath $startScript -PathType Leaf) {
         try {
-            $psCmd = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Workspace "{1}" -Port {2} -EnableDelegate -RedactUrl' -f $startScript, $resolvedTargetDir, $Port)
-            $wmiOk = $false
+            $psArgs = ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Workspace "{1}" -Port {2} -EnableDelegate -RedactUrl' -f $startScript, $resolvedTargetDir, $Port)
+            $detachedOk = $false
             try {
-                $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $psCmd; CurrentDirectory = $repoRootDir } -ErrorAction Stop
-                if ($wmi.ReturnValue -eq 0) { $wmiOk = $true }
-            } catch { }
-            if (-not $wmiOk) {
+                $shellApp = New-Object -ComObject Shell.Application
+                $shellApp.ShellExecute('powershell.exe', $psArgs, $repoRootDir, 'open', 0)
+                $detachedOk = $true
+            } catch {
+                try {
+                    $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('powershell.exe ' + $psArgs); CurrentDirectory = $repoRootDir } -ErrorAction Stop
+                    if ($wmi.ReturnValue -eq 0) { $detachedOk = $true }
+                } catch { }
+            }
+            if (-not $detachedOk) {
                 & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
             } else {
                 for ($w = 0; $w -lt 90; $w++) {
@@ -494,7 +500,7 @@ if (-not (Test-LocalTcpPort $CdpPort 300) -and $null -ne $remoteCdpCfg -and -not
     if ($remoteCdpCfg.PSObject.Properties['sshConfig'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshConfig)) {
         $sshArgs += @('-F', ('"{0}"' -f [string]$remoteCdpCfg.sshConfig))
     }
-    $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
+    $sshArgs += @('-o', 'ClearAllForwardings=no', '-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
     try {
         $sshCmdLine = 'ssh.exe ' + ($sshArgs -join ' ')
         $spawned = $false
@@ -522,7 +528,7 @@ if (-not $isBatch -and ($res.Code -eq 1 -or $res.Code -eq 12) -and $Mode -eq 'ne
     if ($remoteCdpCfg.PSObject.Properties['sshConfig'] -and -not [string]::IsNullOrWhiteSpace([string]$remoteCdpCfg.sshConfig)) {
         $sshArgs += @('-F', ('"{0}"' -f [string]$remoteCdpCfg.sshConfig))
     }
-    $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
+    $sshArgs += @('-o', 'ClearAllForwardings=no', '-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
     try {
         $sshCmdLine = 'ssh.exe ' + ($sshArgs -join ' ')
         $spawned = $false

@@ -59,6 +59,7 @@ function Ensure-CdpTunnel([int]$TargetCdpPort) {
         $sshArgs += @('-F', ('"{0}"' -f [string]$cfg.sshConfig))
     }
     $sshArgs += @(
+        '-o', 'ClearAllForwardings=no',
         '-N',
         '-o', 'BatchMode=yes',
         '-o', 'ExitOnForwardFailure=yes',
