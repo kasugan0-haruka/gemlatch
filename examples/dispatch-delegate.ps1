@@ -195,11 +195,26 @@ if ([string]::IsNullOrWhiteSpace($healthRaw) -and $AutoStartGateway) {
     $startScript = Join-Path $repoRootDir 'scripts\start.ps1'
     if (Test-Path -LiteralPath $startScript -PathType Leaf) {
         try {
-            & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
-            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-                $healthRaw = & curl.exe --noproxy '*' -fsS --max-time 3 $healthUrl 2>$null
+            $psCmd = ('powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Workspace "{1}" -Port {2} -EnableDelegate -RedactUrl' -f $startScript, $resolvedTargetDir, $Port)
+            $wmiOk = $false
+            try {
+                $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $psCmd; CurrentDirectory = $repoRootDir } -ErrorAction Stop
+                if ($wmi.ReturnValue -eq 0) { $wmiOk = $true }
+            } catch { }
+            if (-not $wmiOk) {
+                & $startScript -Workspace $resolvedTargetDir -Port $Port -EnableDelegate -RedactUrl *> $null
             } else {
-                $healthRaw = (Invoke-WebRequest -UseBasicParsing -Proxy $null -Uri $healthUrl -TimeoutSec 3).Content
+                for ($w = 0; $w -lt 90; $w++) {
+                    Start-Sleep -Milliseconds 500
+                    try {
+                        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                            $probe = & curl.exe --noproxy '*' -fsS --max-time 2 $healthUrl 2>$null
+                        } else {
+                            $probe = (Invoke-WebRequest -UseBasicParsing -Proxy $null -Uri $healthUrl -TimeoutSec 2).Content
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($probe)) { $healthRaw = $probe; break }
+                    } catch { }
+                }
             }
         } catch {
             $healthRaw = $null
@@ -481,7 +496,15 @@ if (-not (Test-LocalTcpPort $CdpPort 300) -and $null -ne $remoteCdpCfg -and -not
     }
     $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
     try {
-        Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        $sshCmdLine = 'ssh.exe ' + ($sshArgs -join ' ')
+        $spawned = $false
+        try {
+            $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $sshCmdLine } -ErrorAction Stop
+            if ($wmi.ReturnValue -eq 0) { $spawned = $true }
+        } catch { }
+        if (-not $spawned) {
+            Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        }
         for ($i = 0; $i -lt 25; $i++) {
             Start-Sleep -Milliseconds 200
             if (Test-LocalTcpPort $CdpPort 250) { break }
@@ -501,7 +524,15 @@ if (-not $isBatch -and ($res.Code -eq 1 -or $res.Code -eq 12) -and $Mode -eq 'ne
     }
     $sshArgs += @('-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $CdpPort, $remotePort), [string]$remoteCdpCfg.sshHost)
     try {
-        Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        $sshCmdLine = 'ssh.exe ' + ($sshArgs -join ' ')
+        $spawned = $false
+        try {
+            $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $sshCmdLine } -ErrorAction Stop
+            if ($wmi.ReturnValue -eq 0) { $spawned = $true }
+        } catch { }
+        if (-not $spawned) {
+            Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+        }
         for ($i = 0; $i -lt 25; $i++) {
             Start-Sleep -Milliseconds 200
             if (Test-LocalTcpPort $CdpPort 250) { break }

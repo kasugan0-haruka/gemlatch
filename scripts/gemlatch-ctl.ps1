@@ -67,7 +67,15 @@ function Ensure-CdpTunnel([int]$TargetCdpPort) {
         '-L', ("127.0.0.1:{0}:127.0.0.1:{1}" -f $TargetCdpPort, $remotePort),
         [string]$cfg.sshHost
     )
-    Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+    $cmdLine = 'ssh.exe ' + ($sshArgs -join ' ')
+    $spawned = $false
+    try {
+        $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine } -ErrorAction Stop
+        if ($wmi.ReturnValue -eq 0) { $spawned = $true }
+    } catch { }
+    if (-not $spawned) {
+        Start-Process -FilePath 'ssh.exe' -WindowStyle Hidden -ArgumentList $sshArgs | Out-Null
+    }
     for ($i = 0; $i -lt 25; $i++) {
         Start-Sleep -Milliseconds 200
         if (Test-LocalPort $TargetCdpPort 250) {
